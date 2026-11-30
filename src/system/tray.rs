@@ -655,7 +655,13 @@ mod tests {
             // Top-left corner pixel must be transparent
             assert_eq!(icon.data[0], 0);
             // Must contain visible non-transparent pixels
-            let visible = icon.data.chunks_exact(4).filter(|px| px[0] > 128).count();
+            let visible = icon
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[0] > 128)
+                .count();
             assert!(visible > size, "expected visible tray glyph pixels at size {size}");
         }
     }
@@ -673,11 +679,15 @@ mod tests {
         // Low battery has strong red pixels (R > G + 80), high has strong green pixels (G > R + 80)
         assert!(low
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] > 200 && px[1] > 200 && px[2] < 100));
         assert!(high
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] > 200 && px[2] > 180 && px[1] < 100));
         // Charging center pixel (16, 16) is inside the lightning bolt
         let center = &charge.data[(16 * 32 + 16) * 4..(16 * 32 + 16) * 4 + 4];
