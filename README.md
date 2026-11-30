@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="RustPods banner" width="520">
+  <img src="assets/banner.png" alt="RustPods banner" width="780">
 </p>
 
 <h1 align="center">RustPods</h1>

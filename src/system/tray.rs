@@ -84,15 +84,10 @@ impl Tray for RustPodsTray {
     }
 
     fn icon_name(&self) -> String {
-        let state_guard = self.device_state.try_read();
-        let state_opt = state_guard.ok().and_then(|g| g.clone());
-        let is_connected = state_opt.as_ref().map(|s| s.is_connected).unwrap_or(false);
-        if is_connected {
-            // Must return empty string so the desktop status bar renders icon_pixmap (circular battery)
-            "".to_string()
-        } else {
-            "io.github.rustpods.RustPods".to_string()
-        }
+        // Return an empty string so StatusNotifierItem hosts (Waybar, Niri,
+        // Hyprland, Sway, GNOME, KDE) consistently render `icon_pixmap` for both
+        // connected (battery ring) and disconnected (RustPods tray mark) states.
+        String::new()
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
@@ -397,74 +392,46 @@ pub fn generate_circular_battery_icon(
     connected: bool,
 ) -> Icon {
     let mut data = Vec::with_capacity(size * size * 4);
-
-    let cx = (size as f32) / 2.0;
-    let cy = (size as f32) / 2.0;
-    let outer_r = cx - 1.2;
-    let inner_r = cx - (size as f32 * 0.22).max(3.5);
-
-    // Unknown level draws the track only: pretending 100% (the old
-    // unwrap_or(100)) showed a full green ring before any battery report.
-    let pct = level.unwrap_or(0) as f32 / 100.0;
-
-    // Color determination (ARGB)
-    let arc_color = if charging {
-        [255, 52, 199, 89] // Electric charging green
-    } else if pct > 0.40 {
-        [255, 48, 209, 88] // High battery green
-    } else if pct > 0.20 {
-        [255, 255, 214, 10] // Medium battery yellow
-    } else {
-        [255, 255, 69, 58] // Low battery red
-    };
-
-    let track_color = if connected {
-        [80, 200, 200, 200] // Translucent light ring
-    } else {
-        [40, 140, 140, 140] // Dim disconnected ring
-    };
+    let sub = 4usize;
+    let inv_sub = 1.0 / sub as f32;
+    let size_f = size as f32;
+    let aa_px = 1.0 / size_f;
 
     for y in 0..size {
         for x in 0..size {
-            let dx = x as f32 + 0.5 - cx;
-            let dy = y as f32 + 0.5 - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
+            let mut acc_r = 0.0f32;
+            let mut acc_g = 0.0f32;
+            let mut acc_b = 0.0f32;
+            let mut acc_a = 0.0f32;
 
-            if dist >= inner_r && dist <= outer_r {
-                // Angle from top (12 o'clock), clockwise [0..2*PI]
-                let angle = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
-                let norm_angle = (angle + 2.0 * std::f32::consts::PI) % (2.0 * std::f32::consts::PI);
-                let progress_angle = pct * 2.0 * std::f32::consts::PI;
+            for sy in 0..sub {
+                for sx in 0..sub {
+                    let nx = (x as f32 + (sx as f32 + 0.5) * inv_sub) / size_f;
+                    let ny = (y as f32 + (sy as f32 + 0.5) * inv_sub) / size_f;
+                    let col = if connected {
+                        sample_connected_tray(nx, ny, aa_px, level, charging)
+                    } else {
+                        sample_disconnected_tray(nx, ny, aa_px)
+                    };
+                    acc_r += col[0] * col[3];
+                    acc_g += col[1] * col[3];
+                    acc_b += col[2] * col[3];
+                    acc_a += col[3];
+                }
+            }
 
-                if connected && norm_angle <= progress_angle {
-                    data.extend_from_slice(&arc_color);
-                } else {
-                    data.extend_from_slice(&track_color);
-                }
-            } else if dist < inner_r - 1.5 {
-                if connected && charging {
-                    // Draw central lightning bolt ⚡
-                    if is_in_lightning_glyph(x, y, size) {
-                        data.extend_from_slice(&[255, 52, 199, 89]);
-                    } else {
-                        data.extend_from_slice(&[0, 0, 0, 0]);
-                    }
-                } else if connected && level.is_some() {
-                    let core_r = inner_r * 0.45;
-                    if dist <= core_r {
-                        let alpha = ((1.0 - dist / core_r) * 200.0) as u8;
-                        data.push(alpha);
-                        data.push(arc_color[1]);
-                        data.push(arc_color[2]);
-                        data.push(arc_color[3]);
-                    } else {
-                        data.extend_from_slice(&[0, 0, 0, 0]);
-                    }
-                } else {
-                    data.extend_from_slice(&[0, 0, 0, 0]);
-                }
+            let samples = (sub * sub) as f32;
+            let alpha = (acc_a / samples).clamp(0.0, 1.0);
+            if alpha > 1e-4 {
+                let r = ((acc_r / samples) / alpha).clamp(0.0, 1.0);
+                let g = ((acc_g / samples) / alpha).clamp(0.0, 1.0);
+                let b = ((acc_b / samples) / alpha).clamp(0.0, 1.0);
+                data.push((alpha * 255.0 + 0.5) as u8);
+                data.push((r * 255.0 + 0.5) as u8);
+                data.push((g * 255.0 + 0.5) as u8);
+                data.push((b * 255.0 + 0.5) as u8);
             } else {
-                data.extend_from_slice(&[0, 0, 0, 0]); // Transparent
+                data.extend_from_slice(&[0, 0, 0, 0]);
             }
         }
     }
@@ -476,22 +443,244 @@ pub fn generate_circular_battery_icon(
     }
 }
 
-fn is_in_lightning_glyph(x: usize, y: usize, size: usize) -> bool {
-    let scale = size as f32 / 64.0;
-    let norm_x = x as f32 / scale;
-    let norm_y = y as f32 / scale;
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
-    if norm_y < 22.0 || norm_y > 42.0 || norm_x < 26.0 || norm_x > 38.0 {
-        return false;
+#[inline]
+fn coverage(dist: f32, aa_px: f32) -> f32 {
+    1.0 - smoothstep(-aa_px, aa_px, dist)
+}
+
+#[inline]
+fn blend_over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
+    let sa = src[3];
+    let da = dst[3];
+    let out_a = sa + da * (1.0 - sa);
+    if out_a < 1e-6 {
+        return [0.0; 4];
     }
-    if (31.0..=33.0).contains(&norm_y) && (27.0..=37.0).contains(&norm_x) {
-        return true;
-    }
-    if norm_y < 32.0 {
-        let expected_x = 34.0 - (norm_y - 22.0) * 0.7;
-        (norm_x - expected_x).abs() <= 2.2
+    let inv = 1.0 / out_a;
+    [
+        (src[0] * sa + dst[0] * da * (1.0 - sa)) * inv,
+        (src[1] * sa + dst[1] * da * (1.0 - sa)) * inv,
+        (src[2] * sa + dst[2] * da * (1.0 - sa)) * inv,
+        out_a,
+    ]
+}
+
+#[inline]
+fn sd_capsule(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f32 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let wx = px - ax;
+    let wy = py - ay;
+    let len2 = vx * vx + vy * vy;
+    let t = if len2 > 1e-9 {
+        ((wx * vx + wy * vy) / len2).clamp(0.0, 1.0)
     } else {
-        let expected_x = 37.0 - (norm_y - 31.0) * 0.7;
-        (norm_x - expected_x).abs() <= 2.2
+        0.0
+    };
+    let dx = wx - t * vx;
+    let dy = wy - t * vy;
+    (dx * dx + dy * dy).sqrt() - r
+}
+
+fn sample_disconnected_tray(nx: f32, ny: f32, aa_px: f32) -> [f32; 4] {
+    let mx = (nx - 0.5).abs();
+    let d_head = sd_capsule(mx, ny, 0.125, 0.425, 0.210, 0.365, 0.072);
+    let d_stem = sd_capsule(mx, ny, 0.238, 0.385, 0.238, 0.785, 0.041);
+    let d_pods = d_head.min(d_stem);
+
+    // Open 240-degree orbital halo centered at (0.5, 0.49), open at the bottom
+    let dx = nx - 0.5;
+    let dy = ny - 0.49;
+    let r = (dx * dx + dy * dy).sqrt();
+    let ang = dy.atan2(dx);
+    let halo_r = 0.365;
+    let halo_half_w = 0.036;
+    let d_halo = if (ang - std::f32::consts::FRAC_PI_2).abs() >= std::f32::consts::FRAC_PI_3 {
+        (r - halo_r).abs() - halo_half_w
+    } else {
+        let a1 = std::f32::consts::FRAC_PI_6;
+        let a2 = 5.0 * std::f32::consts::FRAC_PI_6;
+        let d1 = ((nx - (0.5 + halo_r * a1.cos())).powi(2)
+            + (ny - (0.49 + halo_r * a1.sin())).powi(2))
+        .sqrt();
+        let d2 = ((nx - (0.5 + halo_r * a2.cos())).powi(2)
+            + (ny - (0.49 + halo_r * a2.sin())).powi(2))
+        .sqrt();
+        d1.min(d2) - halo_half_w
+    };
+
+    // Subtle dark halo keeps the icon legible on both dark and light desktop panels
+    let bg_cov = coverage(d_pods.min(d_halo) - 0.024, aa_px);
+    let arc_cov = coverage(d_halo, aa_px);
+    let pods_cov = coverage(d_pods, aa_px);
+
+    let mut col = [0.0; 4];
+    if bg_cov > 0.0 {
+        col = blend_over(col, [0.05, 0.07, 0.11, bg_cov * 0.64]);
+    }
+    if arc_cov > 0.0 {
+        col = blend_over(col, [0.98, 0.45, 0.16, arc_cov * 0.92]);
+    }
+    if pods_cov > 0.0 {
+        col = blend_over(col, [0.95, 0.96, 0.99, pods_cov * 0.95]);
+    }
+    col
+}
+
+fn sample_connected_tray(
+    nx: f32,
+    ny: f32,
+    aa_px: f32,
+    level: Option<u8>,
+    charging: bool,
+) -> [f32; 4] {
+    let cx = 0.5;
+    let cy = 0.5;
+    let outer_r = 0.455;
+    let inner_r = 0.310;
+    let mid_r = (outer_r + inner_r) * 0.5;
+    let half_w = (outer_r - inner_r) * 0.5;
+
+    let dx = nx - cx;
+    let dy = ny - cy;
+    let dist = (dx * dx + dy * dy).sqrt();
+    let d_ring = (dist - mid_r).abs() - half_w;
+
+    let ring_halo_cov = coverage(d_ring - 0.025, aa_px);
+    let ring_cov = coverage(d_ring, aa_px);
+
+    let pct = level.unwrap_or(0) as f32 / 100.0;
+    let arc_rgb = if charging {
+        [0.20, 0.80, 0.36]
+    } else if pct > 0.40 {
+        [0.19, 0.82, 0.35]
+    } else if pct > 0.20 {
+        [1.00, 0.84, 0.04]
+    } else {
+        [1.00, 0.27, 0.23]
+    };
+
+    let angle = (dy.atan2(dx) + std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU)
+        % std::f32::consts::TAU;
+    let prog_angle = pct * std::f32::consts::TAU;
+
+    let in_arc = if level.is_some() && pct > 0.0 {
+        if pct >= 0.995 || angle <= prog_angle {
+            true
+        } else {
+            let cap0_x = cx;
+            let cap0_y = cy - mid_r;
+            let cap1_x = cx + mid_r * prog_angle.sin();
+            let cap1_y = cy - mid_r * prog_angle.cos();
+            let d0 = ((nx - cap0_x).powi(2) + (ny - cap0_y).powi(2)).sqrt();
+            let d1 = ((nx - cap1_x).powi(2) + (ny - cap1_y).powi(2)).sqrt();
+            d0 <= half_w || d1 <= half_w
+        }
+    } else {
+        false
+    };
+
+    let mut col = [0.0; 4];
+    if ring_halo_cov > 0.0 {
+        col = blend_over(col, [0.06, 0.08, 0.12, ring_halo_cov * 0.48]);
+    }
+    if ring_cov > 0.0 {
+        col = blend_over(col, [0.55, 0.60, 0.68, ring_cov * 0.42]);
+        if in_arc {
+            col = blend_over(col, [arc_rgb[0], arc_rgb[1], arc_rgb[2], ring_cov]);
+        }
+    }
+
+    let scale_in = inner_r * 0.74;
+    let ix = dx / scale_in;
+    let iy = dy / scale_in;
+    if charging {
+        let d_bolt = sd_lightning(ix, iy) * scale_in;
+        let in_halo = coverage(d_bolt - 0.022, aa_px);
+        let in_cov = coverage(d_bolt, aa_px);
+        if in_halo > 0.0 {
+            col = blend_over(col, [0.05, 0.08, 0.10, in_halo * 0.55]);
+        }
+        if in_cov > 0.0 {
+            col = blend_over(col, [0.24, 0.88, 0.42, in_cov]);
+        }
+    } else if level.is_some() {
+        let d_pods = sd_inner_dual_pods(ix, iy) * scale_in;
+        let in_halo = coverage(d_pods - 0.022, aa_px);
+        let in_cov = coverage(d_pods, aa_px);
+        if in_halo > 0.0 {
+            col = blend_over(col, [0.05, 0.08, 0.12, in_halo * 0.62]);
+        }
+        if in_cov > 0.0 {
+            col = blend_over(col, [0.97, 0.98, 1.00, in_cov]);
+        }
+    }
+
+    col
+}
+
+#[inline]
+fn sd_inner_dual_pods(nx: f32, ny: f32) -> f32 {
+    let mx = nx.abs();
+    let d_head = sd_capsule(mx, ny, 0.31, -0.13, 0.48, -0.25, 0.16);
+    let d_stem = sd_capsule(mx, ny, 0.54, -0.20, 0.54, 0.52, 0.095);
+    d_head.min(d_stem)
+}
+
+#[inline]
+fn sd_lightning(nx: f32, ny: f32) -> f32 {
+    let d1 = sd_capsule(nx, ny, 0.14, -0.50, -0.18, 0.04, 0.115);
+    let d2 = sd_capsule(nx, ny, -0.18, 0.04, 0.18, -0.04, 0.105);
+    let d3 = sd_capsule(nx, ny, 0.18, -0.04, -0.14, 0.50, 0.115);
+    d1.min(d2).min(d3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_tray_icon_renders_non_empty_argb_with_transparent_corners() {
+        for &size in &[24usize, 32, 48, 64] {
+            let icon = generate_circular_battery_icon(size, None, false, false);
+            assert_eq!(icon.width, size as i32);
+            assert_eq!(icon.height, size as i32);
+            assert_eq!(icon.data.len(), size * size * 4);
+            // Top-left corner pixel must be transparent
+            assert_eq!(icon.data[0], 0);
+            // Must contain visible non-transparent pixels
+            let visible = icon.data.chunks_exact(4).filter(|px| px[0] > 128).count();
+            assert!(visible > size, "expected visible tray glyph pixels at size {size}");
+        }
+    }
+
+    #[test]
+    fn connected_tray_icon_renders_battery_and_charging_states() {
+        let high = generate_circular_battery_icon(32, Some(85), false, true);
+        let low = generate_circular_battery_icon(32, Some(15), false, true);
+        let charge = generate_circular_battery_icon(32, Some(50), true, true);
+
+        assert_eq!(high.data.len(), 32 * 32 * 4);
+        assert_eq!(low.data.len(), 32 * 32 * 4);
+        assert_eq!(charge.data.len(), 32 * 32 * 4);
+
+        // Low battery has strong red pixels (R > G + 80), high has strong green pixels (G > R + 80)
+        assert!(low
+            .data
+            .chunks_exact(4)
+            .any(|px| px[0] > 200 && px[1] > 200 && px[2] < 100));
+        assert!(high
+            .data
+            .chunks_exact(4)
+            .any(|px| px[0] > 200 && px[2] > 180 && px[1] < 100));
+        // Charging center pixel (16, 16) is inside the lightning bolt
+        let center = &charge.data[(16 * 32 + 16) * 4..(16 * 32 + 16) * 4 + 4];
+        assert!(center[0] > 200 && center[2] > center[1]);
     }
 }

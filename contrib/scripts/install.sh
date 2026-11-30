@@ -67,6 +67,10 @@ if [ -f "${ASSETS_DIR}/icons/hicolor/scalable/apps/rustpods.svg" ]; then
     install -Dm644 "${ASSETS_DIR}/icons/hicolor/scalable/apps/rustpods.svg" \
         "${ICONS_BASE}/scalable/apps/io.github.rustpods.RustPods.svg"
 fi
+if [ -f "${ASSETS_DIR}/icons/hicolor/symbolic/apps/rustpods-symbolic.svg" ]; then
+    install -Dm644 "${ASSETS_DIR}/icons/hicolor/symbolic/apps/rustpods-symbolic.svg" \
+        "${ICONS_BASE}/symbolic/apps/io.github.rustpods.RustPods-symbolic.svg"
+fi
 
 for size in 16 24 32 48 64 128 256 512 1024; do
     icon_file="${ASSETS_DIR}/icons/hicolor/${size}x${size}/apps/rustpods.png"

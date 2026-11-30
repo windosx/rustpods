@@ -27,6 +27,8 @@ package() {
     # Icons
     install -Dm644 assets/icons/hicolor/scalable/apps/rustpods.svg \
         "${pkgdir}/usr/share/icons/hicolor/scalable/apps/io.github.rustpods.RustPods.svg"
+    install -Dm644 assets/icons/hicolor/symbolic/apps/rustpods-symbolic.svg \
+        "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/io.github.rustpods.RustPods-symbolic.svg"
     for size in 16 24 32 48 64 128 256 512 1024; do
         if [ -f "assets/icons/hicolor/${size}x${size}/apps/rustpods.png" ]; then
             install -Dm644 "assets/icons/hicolor/${size}x${size}/apps/rustpods.png" \

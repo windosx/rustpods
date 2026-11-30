@@ -29,6 +29,8 @@ rm -f "${PREFIX}/share/applications/rustpods.desktop"
 # Remove icons
 rm -f "${PREFIX}/share/icons/hicolor/scalable/apps/io.github.rustpods.RustPods.svg"
 rm -f "${PREFIX}/share/icons/hicolor/scalable/apps/rustpods.svg"
+rm -f "${PREFIX}/share/icons/hicolor/symbolic/apps/io.github.rustpods.RustPods-symbolic.svg"
+rm -f "${PREFIX}/share/icons/hicolor/symbolic/apps/rustpods-symbolic.svg"
 for size in 16 24 32 48 64 128 256 512 1024; do
     rm -f "${PREFIX}/share/icons/hicolor/${size}x${size}/apps/io.github.rustpods.RustPods.png"
     rm -f "${PREFIX}/share/icons/hicolor/${size}x${size}/apps/rustpods.png"
