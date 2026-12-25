@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use std::path::PathBuf;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tracing::{debug, error, info};
 
 pub const REPO_OWNER: &str = "windosx";
@@ -11,6 +12,32 @@ pub const GITHUB_API_LATEST_RELEASE: &str =
 /// hang (network stall, sudo prompt in a non-interactive child) must not leave
 /// the UI stuck in "Updating" forever.
 const INSTALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+const MAX_ERROR_CHARS: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateProgress {
+    Preparing,
+    /// The server may not supply a content length.
+    Downloading(Option<u8>),
+    Verifying,
+    Extracting,
+    Installing,
+}
+
+impl UpdateProgress {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "download" => Some(Self::Downloading(None)),
+            "verify" => Some(Self::Verifying),
+            "extract" => Some(Self::Extracting),
+            "install" => Some(Self::Installing),
+            _ => {
+                let percent = value.parse::<u8>().ok()?;
+                (percent <= 100).then_some(Self::Downloading(Some(percent)))
+            }
+        }
+    }
+}
 
 /// Status of update check.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -34,6 +61,7 @@ pub enum UpdateState {
     /// The in-app updater is downloading/installing the release.
     Installing {
         latest_version: String,
+        progress: UpdateProgress,
     },
     /// The update finished; the running process still uses the old binary
     /// until it is restarted.
@@ -146,10 +174,36 @@ fn can_self_update_with(
     }
 }
 
+/// Forward progress immediately and retain ordinary output for error reporting.
+async fn read_install_progress(
+    mut stdout: impl AsyncBufRead + Unpin,
+    mut on_progress: impl FnMut(UpdateProgress),
+) -> std::io::Result<String> {
+    let mut log = String::new();
+    let mut line = Vec::new();
+    let mut last = None;
+    while stdout.read_until(b'\n', &mut line).await? != 0 {
+        let text = String::from_utf8_lossy(&line);
+        if let Some(value) = text.trim_end().strip_prefix("rustpods-progress ") {
+            if let Some(progress) = UpdateProgress::parse(value)
+                && last != Some(progress)
+            {
+                on_progress(progress);
+                last = Some(progress);
+            }
+        } else {
+            let remaining = MAX_ERROR_CHARS - log.chars().count();
+            log.extend(text.chars().take(remaining));
+        }
+        line.clear();
+    }
+    Ok(log)
+}
+
 /// Runs the same installer as `rustpods --update`, capturing its output so a
 /// failure can be shown in the preferences page. The child handles the
 /// package-manager guard and the actual download itself.
-pub async fn install_update() -> Result<(), String> {
+pub async fn install_update(on_progress: impl FnMut(UpdateProgress)) -> Result<(), String> {
     if !can_self_update() {
         return Err(
             "当前安装方式不支持应用内升级，请使用发行版包管理器或更新脚本".to_string(),
@@ -159,15 +213,26 @@ pub async fn install_update() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序: {e}"))?;
     let mut cmd = tokio::process::Command::new(exe);
     cmd.arg("--update")
+        .env("RUSTPODS_UPDATE_PROGRESS", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
 
-    let output = tokio::time::timeout(INSTALL_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| "升级超时，请检查网络后重试".to_string())?
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("无法启动升级程序: {e}"))?;
+    let stdout = child.stdout.take().expect("installer stdout is piped");
+    // Drain stderr concurrently so a verbose installer cannot block the download.
+    let (output, stdout) = tokio::time::timeout(INSTALL_TIMEOUT, async {
+        tokio::try_join!(
+            child.wait_with_output(),
+            read_install_progress(BufReader::new(stdout), on_progress),
+        )
+    })
+    .await
+    .map_err(|_| "升级超时，请检查网络后重试".to_string())?
+    .map_err(|e| format!("无法读取升级结果: {e}"))?;
 
     if output.status.success() {
         info!("In-app update finished successfully");
@@ -177,13 +242,12 @@ pub async fn install_update() -> Result<(), String> {
     // The installer prints curl/tar/sudo failures on stderr; keep a bounded
     // excerpt so the card cannot grow into a wall of text.
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let detail = if stderr.trim().is_empty() {
         stdout.trim()
     } else {
         stderr.trim()
     };
-    let detail: String = detail.chars().take(500).collect();
+    let detail: String = detail.chars().take(MAX_ERROR_CHARS).collect();
     if detail.is_empty() {
         Err(format!("升级失败（退出码 {:?}）", output.status.code()))
     } else {
@@ -246,6 +310,37 @@ pub fn open_browser(url: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn installer_reports_progress_before_exit_and_keeps_diagnostics() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut writer, reader) = tokio::io::duplex(512);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let read = read_install_progress(BufReader::new(reader), |event| tx.send(event).unwrap());
+        tokio::pin!(read);
+
+        writer
+            .write_all(b"rustpods-progress download\nrustpods-progress 4")
+            .await
+            .unwrap();
+        assert!(futures::poll!(&mut read).is_pending());
+        assert_eq!(rx.try_recv().unwrap(), UpdateProgress::Downloading(None));
+        assert!(rx.try_recv().is_err());
+
+        writer
+            .write_all(b"2\nrustpods-progress 42\nrustpods-progress 101\nrustpods-progress verify\n")
+            .await
+            .unwrap();
+        assert!(futures::poll!(&mut read).is_pending());
+        assert_eq!(rx.try_recv().unwrap(), UpdateProgress::Downloading(Some(42)));
+        assert_eq!(rx.try_recv().unwrap(), UpdateProgress::Verifying);
+        assert!(rx.try_recv().is_err());
+
+        writer.write_all(b"invalid archive").await.unwrap();
+        drop(writer);
+        assert_eq!(read.await.unwrap(), "invalid archive");
+    }
 
     #[test]
     fn test_parse_version() {

@@ -1,5 +1,5 @@
 use crate::system::config::get_config_dir;
-use crate::system::updater::{open_browser, UpdateState};
+use crate::system::updater::{open_browser, UpdateProgress, UpdateState};
 use crate::ui::components::setting_rows::{
     action_row, collapsible_section, danger_action_row, feedback_banner, info_row, page_header,
     segmented_control, select_row, toggle_row, SettingGroup,
@@ -10,6 +10,7 @@ use crate::ui::theme::{
     SECTION_TITLE_SIZE, SELECT_W_MD,
 };
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::select::SelectState;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
@@ -506,6 +507,31 @@ fn render_about_update_card(
     )
 }
 
+fn update_progress(label: String, percent: Option<u8>, p: &ApplePalette) -> impl IntoElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .justify_between()
+                .text_size(px(ROW_DESC_SIZE))
+                .text_color(p.text_primary)
+                .child(label.clone())
+                .children(percent.map(|value| format!("{value}%"))),
+        )
+        .child(
+            Progress::new("update-progress")
+                .accessibility_label(label)
+                .color(p.accent_blue)
+                .loading(percent.is_none())
+                .value(f32::from(percent.unwrap_or_default())),
+        )
+}
+
 fn render_update_control(
     update_state: &UpdateState,
     app_state: &Entity<RustPodsState>,
@@ -532,11 +558,12 @@ fn render_update_control(
                 )
                 .into_any_element()
         }
-        UpdateState::Checking => div()
-            .text_size(px(ROW_DESC_SIZE))
-            .text_color(p.text_secondary)
-            .child(rust_i18n::t!("preferences.checking_update"))
-            .into_any_element(),
+        UpdateState::Checking => update_progress(
+            rust_i18n::t!("preferences.checking_update").to_string(),
+            None,
+            p,
+        )
+        .into_any_element(),
         UpdateState::UpToDate { .. } => {
             let app_check = app_state.clone();
             div()
@@ -634,26 +661,40 @@ fn render_update_control(
                 )
                 .into_any_element()
         }
-        UpdateState::Installing { latest_version } => div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(Tag::warning().outline().child(format!(
-                "{}: v{}",
-                rust_i18n::t!("preferences.updating"),
-                latest_version
-            )))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .text_size(px(11.))
-                    .text_color(p.text_secondary)
-                    .child(rust_i18n::t!("preferences.updating_hint")),
-            )
-            .into_any_element(),
+        UpdateState::Installing {
+            latest_version,
+            progress,
+        } => {
+            let (stage, percent) = match progress {
+                UpdateProgress::Preparing => (rust_i18n::t!("preferences.updating"), None),
+                UpdateProgress::Downloading(value) => {
+                    (rust_i18n::t!("preferences.downloading"), *value)
+                }
+                UpdateProgress::Verifying => (rust_i18n::t!("preferences.verifying"), None),
+                UpdateProgress::Extracting => (rust_i18n::t!("preferences.extracting"), None),
+                UpdateProgress::Installing => (rust_i18n::t!("preferences.installing"), None),
+            };
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(update_progress(
+                    format!("{stage} v{latest_version}"),
+                    percent,
+                    p,
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(11.))
+                        .text_color(p.text_secondary)
+                        .child(rust_i18n::t!("preferences.updating_hint")),
+                )
+                .into_any_element()
+        }
         UpdateState::Updated { version } => {
             let app_restart = app_state.clone();
             div()

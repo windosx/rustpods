@@ -338,9 +338,10 @@ fn main() {
             std::process::exit(1);
         }
         println!("Triggering RustPods in-place update...");
+        // Keep the installer's progress messages in sync with this GUI build.
         let status = std::process::Command::new("bash")
             .arg("-c")
-            .arg("curl -fsSL https://raw.githubusercontent.com/windosx/rustpods/master/contrib/scripts/update.sh | bash")
+            .arg(include_str!("../contrib/scripts/update.sh"))
             .status();
         match status {
             Ok(s) if s.success() => {

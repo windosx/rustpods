@@ -8,6 +8,7 @@ use crate::system::config::{
     StemAction,
 };
 use crate::system::head_mouse::{HeadMouseCommand, HEAD_MOUSE};
+use crate::system::updater::{self, UpdateProgress, UpdateState};
 use crate::system::zcode_ask::{self, AskProgress, AskReply, ResolvedNote};
 use crate::ui::UiEvent;
 use gpui_kit::component::ThemeMode;
@@ -518,26 +519,21 @@ impl RustPodsController {
     /// package-manager guard and checksum handling stay in one place.
     pub fn install_update(&self, latest_version: String) {
         let tx = self.ui_tx.clone();
-        let _ = tx.send(UiEvent::UpdateStateChanged(
-            crate::system::updater::UpdateState::Installing {
-                latest_version: latest_version.clone(),
-            },
-        ));
         self.rt.spawn(async move {
-            match crate::system::updater::install_update().await {
-                Ok(()) => {
-                    let _ = tx.send(UiEvent::UpdateStateChanged(
-                        crate::system::updater::UpdateState::Updated {
-                            version: latest_version,
-                        },
-                    ));
-                }
-                Err(e) => {
-                    let _ = tx.send(UiEvent::UpdateStateChanged(
-                        crate::system::updater::UpdateState::Error(e),
-                    ));
-                }
-            }
+            let report = |progress| {
+                let _ = tx.send(UiEvent::UpdateStateChanged(UpdateState::Installing {
+                    latest_version: latest_version.clone(),
+                    progress,
+                }));
+            };
+            report(UpdateProgress::Preparing);
+            let result = match updater::install_update(report).await {
+                Ok(()) => UpdateState::Updated {
+                    version: latest_version,
+                },
+                Err(e) => UpdateState::Error(e),
+            };
+            let _ = tx.send(UiEvent::UpdateStateChanged(result));
         });
     }
 

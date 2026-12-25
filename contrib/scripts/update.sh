@@ -7,6 +7,36 @@ set -euo pipefail
 REPO="windosx/rustpods"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 
+# The GUI reads these lines while the installer runs. Keep terminal output
+# and diagnostics separate from the progress protocol.
+progress() {
+    if [[ ${RUSTPODS_UPDATE_PROGRESS:-} == 1 ]]; then
+        printf 'rustpods-progress %s\n' "$1"
+    fi
+}
+
+download_asset() {
+    local args=(-fL -o "${ASSET_NAME}" "${DOWNLOAD_URL}")
+    if [[ ${RUSTPODS_UPDATE_PROGRESS:-} == 1 ]]; then
+        # curl redraws its meter with carriage returns. Read each percentage
+        # as soon as curl prints it, even if the transfer then stalls.
+        LC_ALL=C curl --progress-bar "${args[@]}" 2>&1 |
+            while IFS= read -r -d '%' meter || [[ -n $meter ]]; do
+                if [[ $meter == *curl:* ]]; then
+                    # An unknown-length transfer can leave the whole animated
+                    # meter before the error because it contains no percent sign.
+                    printf 'curl:%s\n' "${meter#*curl:}" >&2
+                elif [[ $meter =~ ([0-9]+)(\.[0-9]+)?$ ]]; then
+                    progress "${BASH_REMATCH[1]}"
+                fi
+            done
+    elif [[ -t 2 ]]; then
+        curl --progress-bar "${args[@]}"
+    else
+        curl -sS "${args[@]}"
+    fi
+}
+
 echo "==> Checking for latest RustPods release..."
 
 if ! command -v curl >/dev/null 2>&1; then
@@ -53,11 +83,13 @@ TMP_DIR=$(mktemp -d /tmp/rustpods-update.XXXXXX)
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 cd "${TMP_DIR}"
-if ! curl -fsSL -o "${ASSET_NAME}" "${DOWNLOAD_URL}"; then
+progress download
+if ! download_asset; then
     echo "Error: Failed to download release asset from ${DOWNLOAD_URL}" >&2
     exit 1
 fi
 
+progress verify
 if curl -fsSL -o "SHA256SUMS" "${CHECKSUMS_URL}" 2>/dev/null; then
     echo "==> Verifying SHA256 checksum..."
     if grep "${ASSET_NAME}" SHA256SUMS | sha256sum -c --status 2>/dev/null; then
@@ -67,6 +99,7 @@ if curl -fsSL -o "SHA256SUMS" "${CHECKSUMS_URL}" 2>/dev/null; then
     fi
 fi
 
+progress extract
 echo "==> Extracting update archive..."
 tar -xzf "${ASSET_NAME}"
 EXTRACTED_DIR="rustpods-v${LATEST_VERSION}-linux-${ARCH}"
@@ -100,6 +133,7 @@ else
     INSTALL_PREFIX="${HOME}/.local"
 fi
 
+progress install
 echo "==> Installing to: ${INSTALL_PREFIX}"
 if [ "${INSTALL_PREFIX}" = "/usr/local" ] && [ "$(id -u)" -ne 0 ]; then
     echo "Root privileges required to install to /usr/local. Prompting with sudo:"
