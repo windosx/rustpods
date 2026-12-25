@@ -188,68 +188,6 @@ impl AirPodsModel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_airpods3_capabilities() {
-        let model = AirPodsModel::from_product_id(0x2013);
-        assert_eq!(model, AirPodsModel::AirPods3);
-        let caps = model.capabilities();
-        assert!(!caps.has_anc);
-        assert!(caps.has_in_ear_detection);
-        assert_eq!(caps.name, "AirPods (第 3 代)");
-    }
-
-    #[test]
-    fn test_airpods_pro2_capabilities() {
-        let model = AirPodsModel::from_product_id(0x2014);
-        assert_eq!(model, AirPodsModel::AirPodsPro2Lightning);
-        let caps = model.capabilities();
-        assert!(caps.has_anc);
-        assert!(caps.has_adaptive_audio);
-        assert!(caps.has_transparency);
-        assert!(caps.has_conversational_awareness);
-        assert!(caps.has_case_speaker);
-        assert!(caps.has_volume_swipe);
-    }
-
-    #[test]
-    fn test_infer_from_name() {
-        assert_eq!(AirPodsModel::infer_from_name("Alice's AirPods Pro"), Some(AirPodsModel::AirPodsPro1));
-        assert_eq!(AirPodsModel::infer_from_name("Bob's AirPods Pro 2"), Some(AirPodsModel::AirPodsPro2UsbC));
-        assert_eq!(AirPodsModel::infer_from_name("AirPods Max - Silver"), Some(AirPodsModel::AirPodsMax));
-        assert_eq!(AirPodsModel::infer_from_name("AirPods 3"), Some(AirPodsModel::AirPods3));
-        assert_eq!(AirPodsModel::infer_from_name("AirPods 4 (ANC)"), Some(AirPodsModel::AirPods4Anc));
-        assert_eq!(AirPodsModel::infer_from_name("Sony WH-1000XM4"), None);
-    }
-
-    #[test]
-    fn test_product_0x2024_is_pro2_usbc_not_airpods4() {
-        // 0x2024 (8228) is AirPods Pro 2nd gen (USB-C) in the published PID
-        // tables. It used to map to AirPods 4, whose capabilities hide every
-        // noise control - the most common modern model lost ANC in the UI.
-        let model = AirPodsModel::from_product_id(0x2024);
-        assert_eq!(model, AirPodsModel::AirPodsPro2UsbC);
-        let caps = model.capabilities();
-        assert!(caps.has_anc, "Pro 2 USB-C has ANC");
-        assert!(caps.has_adaptive_audio);
-        assert!(caps.has_volume_swipe);
-    }
-
-    #[test]
-    fn test_mac_address_parse_and_display() {
-        let addr: MacAddress = "00:11:22:33:44:55".parse().unwrap();
-        assert_eq!(addr.0, [0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
-        assert_eq!(addr.to_string(), "00:11:22:33:44:55");
-
-        let addr_dash: MacAddress = "AA-BB-CC-DD-EE-FF".parse().unwrap();
-        assert_eq!(addr_dash.0, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
-        assert_eq!(addr_dash.to_string(), "AA:BB:CC:DD:EE:FF");
-    }
-}
-
 /// A 6-byte Bluetooth device MAC address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MacAddress(pub [u8; 6]);
@@ -317,5 +255,68 @@ impl From<bluer::Address> for MacAddress {
 impl From<MacAddress> for bluer::Address {
     fn from(addr: MacAddress) -> Self {
         bluer::Address(addr.0)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_airpods3_capabilities() {
+        let model = AirPodsModel::from_product_id(0x2013);
+        assert_eq!(model, AirPodsModel::AirPods3);
+        let caps = model.capabilities();
+        assert!(!caps.has_anc);
+        assert!(caps.has_in_ear_detection);
+        assert_eq!(caps.name, "AirPods (第 3 代)");
+    }
+
+    #[test]
+    fn test_airpods_pro2_capabilities() {
+        let model = AirPodsModel::from_product_id(0x2014);
+        assert_eq!(model, AirPodsModel::AirPodsPro2Lightning);
+        let caps = model.capabilities();
+        assert!(caps.has_anc);
+        assert!(caps.has_adaptive_audio);
+        assert!(caps.has_transparency);
+        assert!(caps.has_conversational_awareness);
+        assert!(caps.has_case_speaker);
+        assert!(caps.has_volume_swipe);
+    }
+
+    #[test]
+    fn test_infer_from_name() {
+        assert_eq!(AirPodsModel::infer_from_name("Alice's AirPods Pro"), Some(AirPodsModel::AirPodsPro1));
+        assert_eq!(AirPodsModel::infer_from_name("Bob's AirPods Pro 2"), Some(AirPodsModel::AirPodsPro2UsbC));
+        assert_eq!(AirPodsModel::infer_from_name("AirPods Max - Silver"), Some(AirPodsModel::AirPodsMax));
+        assert_eq!(AirPodsModel::infer_from_name("AirPods 3"), Some(AirPodsModel::AirPods3));
+        assert_eq!(AirPodsModel::infer_from_name("AirPods 4 (ANC)"), Some(AirPodsModel::AirPods4Anc));
+        assert_eq!(AirPodsModel::infer_from_name("Sony WH-1000XM4"), None);
+    }
+
+    #[test]
+    fn test_product_0x2024_is_pro2_usbc_not_airpods4() {
+        // 0x2024 (8228) is AirPods Pro 2nd gen (USB-C) in the published PID
+        // tables. It used to map to AirPods 4, whose capabilities hide every
+        // noise control - the most common modern model lost ANC in the UI.
+        let model = AirPodsModel::from_product_id(0x2024);
+        assert_eq!(model, AirPodsModel::AirPodsPro2UsbC);
+        let caps = model.capabilities();
+        assert!(caps.has_anc, "Pro 2 USB-C has ANC");
+        assert!(caps.has_adaptive_audio);
+        assert!(caps.has_volume_swipe);
+    }
+
+    #[test]
+    fn test_mac_address_parse_and_display() {
+        let addr: MacAddress = "00:11:22:33:44:55".parse().unwrap();
+        assert_eq!(addr.0, [0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        assert_eq!(addr.to_string(), "00:11:22:33:44:55");
+
+        let addr_dash: MacAddress = "AA-BB-CC-DD-EE-FF".parse().unwrap();
+        assert_eq!(addr_dash.0, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+        assert_eq!(addr_dash.to_string(), "AA:BB:CC:DD:EE:FF");
     }
 }
